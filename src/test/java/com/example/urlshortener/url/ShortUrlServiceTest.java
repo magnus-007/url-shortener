@@ -54,7 +54,7 @@ class ShortUrlServiceTest {
     void createsWithGeneratedCode() {
         when(generator.next()).thenReturn("abc12X7");
 
-        UrlResponse r = service.create(new CreateUrlRequest("https://example.com/long", null, null));
+        UrlResponse r = service.create(new CreateUrlRequest("https://example.com/long", null, null), null);
 
         assertThat(r.code()).isEqualTo("abc12X7");
         assertThat(r.shortUrl()).isEqualTo("http://localhost:8080/abc12X7");
@@ -67,7 +67,7 @@ class ShortUrlServiceTest {
         when(generator.next()).thenReturn("taken01", "free002");
         when(repository.existsByCode("taken01")).thenReturn(true);
 
-        assertThat(service.create(new CreateUrlRequest("https://example.com", null, null)).code()).isEqualTo("free002");
+        assertThat(service.create(new CreateUrlRequest("https://example.com", null, null), null).code()).isEqualTo("free002");
     }
 
     @Test
@@ -77,7 +77,7 @@ class ShortUrlServiceTest {
                 .doAnswer(inv -> inv.getArgument(0))
                 .when(repository).saveAndFlush(any());
 
-        assertThat(service.create(new CreateUrlRequest("https://example.com", null, null)).code()).isEqualTo("free002");
+        assertThat(service.create(new CreateUrlRequest("https://example.com", null, null), null).code()).isEqualTo("free002");
     }
 
     @Test
@@ -85,7 +85,7 @@ class ShortUrlServiceTest {
         when(generator.next()).thenReturn("same000");
         when(repository.existsByCode("same000")).thenReturn(true);
 
-        assertThatThrownBy(() -> service.create(new CreateUrlRequest("https://example.com", null, null)))
+        assertThatThrownBy(() -> service.create(new CreateUrlRequest("https://example.com", null, null), null))
                 .isInstanceOf(IllegalStateException.class);
         verify(generator, times(ShortUrlService.MAX_GENERATION_ATTEMPTS)).next();
     }
@@ -93,7 +93,7 @@ class ShortUrlServiceTest {
     @Test
     void createsWithCustomAliasAndExpiry() {
         OffsetDateTime exp = OffsetDateTime.parse("2027-01-01T00:00:00Z");
-        UrlResponse r = service.create(new CreateUrlRequest("https://example.com", "my-link", exp));
+        UrlResponse r = service.create(new CreateUrlRequest("https://example.com", "my-link", exp), null);
 
         assertThat(r.code()).isEqualTo("my-link");
         assertThat(r.customAlias()).isTrue();
@@ -105,7 +105,7 @@ class ShortUrlServiceTest {
     void takenAliasIsConflict() {
         when(repository.existsByCode("my-link")).thenReturn(true);
 
-        assertThatThrownBy(() -> service.create(new CreateUrlRequest("https://example.com", "my-link", null)))
+        assertThatThrownBy(() -> service.create(new CreateUrlRequest("https://example.com", "my-link", null), null))
                 .isInstanceOfSatisfying(ApiException.class, e -> {
                     assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT);
                     assertThat(e.getErrorCode()).isEqualTo(ErrorCode.ALIAS_TAKEN);
@@ -116,13 +116,13 @@ class ShortUrlServiceTest {
     void aliasRaceOnInsertIsConflict() {
         doThrow(new DataIntegrityViolationException("dup")).when(repository).saveAndFlush(any());
 
-        assertThatThrownBy(() -> service.create(new CreateUrlRequest("https://example.com", "my-link", null)))
+        assertThatThrownBy(() -> service.create(new CreateUrlRequest("https://example.com", "my-link", null), null))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.CONFLICT));
     }
 
     @Test
     void invalidUrlIsRejectedBeforeTouchingTheDatabase() {
-        assertThatThrownBy(() -> service.create(new CreateUrlRequest("ftp://example.com", null, null)))
+        assertThatThrownBy(() -> service.create(new CreateUrlRequest("ftp://example.com", null, null), null))
                 .isInstanceOf(ApiException.class);
         verify(repository, never()).saveAndFlush(any());
     }
@@ -187,11 +187,44 @@ class ShortUrlServiceTest {
     }
 
     @Test
+    void createRecordsTheOwner() {
+        when(generator.next()).thenReturn("abc12X7");
+        service.create(new CreateUrlRequest("https://example.com", null, null), "user-1");
+        verify(repository).saveAndFlush(org.mockito.ArgumentMatchers.argThat(u -> "user-1".equals(u.getOwnerId())));
+    }
+
+    @Test
+    void onlyTheOwnerCanManageAnOwnedLink() {
+        ShortUrl owned = new ShortUrl("mine", "https://example.com", false, NOW, null, "user-1");
+        when(repository.findByCode("mine")).thenReturn(Optional.of(owned));
+
+        assertThat(service.findManageable("mine", "user-1")).isSameAs(owned);
+        for (String caller : new String[] {"user-2", null}) {
+            assertThatThrownBy(() -> service.findManageable("mine", caller))
+                    .isInstanceOfSatisfying(ApiException.class, e -> {
+                        assertThat(e.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.NOT_OWNER);
+                    });
+        }
+        assertThatThrownBy(() -> service.deactivate("mine", "user-2")).isInstanceOf(ApiException.class);
+        assertThat(owned.isActive()).isTrue();
+    }
+
+    @Test
+    void linksWithoutOwnerCanBeManagedByAnyone() {
+        ShortUrl legacy = new ShortUrl("old", "https://example.com", false, NOW, null);
+        when(repository.findByCode("old")).thenReturn(Optional.of(legacy));
+
+        assertThat(service.findManageable("old", "user-2")).isSameAs(legacy);
+        assertThat(service.findManageable("old", null)).isSameAs(legacy);
+    }
+
+    @Test
     void deactivateSavesAndEvicts() {
         ShortUrl url = new ShortUrl("abc", "https://example.com", false, NOW, null);
         when(repository.findByCode("abc")).thenReturn(Optional.of(url));
 
-        service.deactivate("abc");
+        service.deactivate("abc", null);
 
         assertThat(url.isActive()).isFalse();
         assertThat(url.getDeletedAt()).isEqualTo(NOW);

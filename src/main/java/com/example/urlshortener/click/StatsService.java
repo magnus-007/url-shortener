@@ -39,9 +39,9 @@ public class StatsService {
         this.clock = clock;
     }
 
-    /** Stats for any link that exists, including expired or deactivated ones. */
-    public StatsResponse stats(String code, int days) {
-        ShortUrl url = urls.findOrThrow(code);
+    /** Stats for a link the caller may manage, including expired or deactivated ones. */
+    public StatsResponse stats(String code, int days, String callerId) {
+        ShortUrl url = urls.findManageable(code, callerId);
         long id = url.getId();
 
         Long total = jdbc.queryForObject("SELECT count(*) FROM clicks WHERE short_url_id = ?", Long.class, id);

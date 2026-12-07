@@ -148,6 +148,23 @@ class UrlShortenerIntegrationTest {
     }
 
     @Test
+    void onlyTheOwnerCanManageALink() throws Exception {
+        String json = mvc.perform(post("/api/urls").header("X-User-Id", "alice")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"url\":\"https://example.com\"}"))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        String code = JsonPath.read(json, "$.code");
+
+        mvc.perform(get("/" + code)).andExpect(status().isFound());   // redirects stay public
+        mvc.perform(get("/api/urls/" + code).header("X-User-Id", "bob")).andExpect(status().isForbidden());
+        mvc.perform(get("/api/urls/" + code + "/stats").header("X-User-Id", "bob"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("NOT_OWNER"));
+        mvc.perform(delete("/api/urls/" + code)).andExpect(status().isForbidden());   // no header at all
+        mvc.perform(delete("/api/urls/" + code).header("X-User-Id", "alice")).andExpect(status().isNoContent());
+    }
+
+    @Test
     void openApiDocsAreServed() throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andExpect(jsonPath("$.paths['/api/urls']").exists());
     }

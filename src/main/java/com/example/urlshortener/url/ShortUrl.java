@@ -38,15 +38,29 @@ public class ShortUrl {
     @Column(name = "deleted_at")
     private Instant deletedAt;
 
+    /** User id from the gateway's X-User-Id header; null if created without one. */
+    @Column(name = "owner_id", length = 64)
+    private String ownerId;
+
     protected ShortUrl() {
     }
 
     public ShortUrl(String code, String longUrl, boolean customAlias, Instant createdAt, Instant expiresAt) {
+        this(code, longUrl, customAlias, createdAt, expiresAt, null);
+    }
+
+    public ShortUrl(String code, String longUrl, boolean customAlias, Instant createdAt, Instant expiresAt, String ownerId) {
+        this.ownerId = ownerId;
         this.code = code;
         this.longUrl = longUrl;
         this.customAlias = customAlias;
         this.createdAt = createdAt;
         this.expiresAt = expiresAt;
+    }
+
+    /** A link without an owner can be managed by anyone; otherwise only by its owner. */
+    public boolean isManageableBy(String userId) {
+        return ownerId == null || ownerId.equals(userId);
     }
 
     public boolean isExpiredAt(Instant now) {
@@ -66,6 +80,7 @@ public class ShortUrl {
     public Instant getCreatedAt() { return createdAt; }
     public Instant getExpiresAt() { return expiresAt; }
     public Instant getDeletedAt() { return deletedAt; }
+    public String getOwnerId() { return ownerId; }
 
     /** For tests and mapping only. */
     void setId(Long id) { this.id = id; }

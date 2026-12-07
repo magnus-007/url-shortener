@@ -20,14 +20,24 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * Ownership: the API gateway puts the logged-in user's id in {@code X-User-Id}. A link records
+ * its creator, and only that user may read, see stats for, or delete it (403 otherwise).
+ * Without the header (calling this service directly, without the gateway) only links with no
+ * owner can be managed. The header is trusted, so this service must only be reachable through
+ * the gateway.
+ */
 @RestController
 @RequestMapping("/api/urls")
 @Tag(name = "Links", description = "Create, inspect and delete short links")
 public class UrlController {
+
+    static final String USER_HEADER = "X-User-Id";
 
     private final ShortUrlService service;
     private final StatsService stats;
@@ -44,18 +54,24 @@ public class UrlController {
                     content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "409", description = "Custom alias already taken",
                     content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))})
-    public ResponseEntity<UrlResponse> create(@Valid @RequestBody CreateUrlRequest request) {
-        UrlResponse created = service.create(request);
+    public ResponseEntity<UrlResponse> create(
+            @Valid @RequestBody CreateUrlRequest request,
+            @Parameter(hidden = true) @RequestHeader(value = USER_HEADER, required = false) String userId) {
+        UrlResponse created = service.create(request, userId);
         return ResponseEntity.created(URI.create(created.shortUrl())).body(created);
     }
 
     @GetMapping("/{code}")
     @Operation(summary = "Get a link's details", responses = {
             @ApiResponse(responseCode = "200", description = "Found"),
+            @ApiResponse(responseCode = "403", description = "Link belongs to another user",
+                    content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
             @ApiResponse(responseCode = "404", description = "Unknown code",
                     content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))})
-    public UrlResponse get(@PathVariable String code) {
-        return service.get(code);
+    public UrlResponse get(
+            @PathVariable String code,
+            @Parameter(hidden = true) @RequestHeader(value = USER_HEADER, required = false) String userId) {
+        return service.get(code, userId);
     }
 
     @GetMapping("/{code}/stats")
@@ -64,6 +80,8 @@ public class UrlController {
                     + "Clicks are written asynchronously, so a click shows up here about a second after the redirect.",
             responses = {
                     @ApiResponse(responseCode = "200", description = "Stats"),
+                    @ApiResponse(responseCode = "403", description = "Link belongs to another user",
+                            content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
                     @ApiResponse(responseCode = "404", description = "Unknown code",
                             content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))})
     public StatsResponse stats(
@@ -71,8 +89,9 @@ public class UrlController {
             @Parameter(description = "Days of per-day history, 1-365")
             @RequestParam(defaultValue = "" + StatsService.DEFAULT_DAYS)
             @Min(value = 1, message = "days must be at least 1")
-            @Max(value = StatsService.MAX_DAYS, message = "days must be at most 365") int days) {
-        return stats.stats(code, days);
+            @Max(value = StatsService.MAX_DAYS, message = "days must be at most 365") int days,
+            @Parameter(hidden = true) @RequestHeader(value = USER_HEADER, required = false) String userId) {
+        return stats.stats(code, days, userId);
     }
 
     @DeleteMapping("/{code}")
@@ -80,10 +99,14 @@ public class UrlController {
             description = "The link stops redirecting (410 Gone) but keeps its stats; the code is never reused.",
             responses = {
                     @ApiResponse(responseCode = "204", description = "Deactivated (also returned if it already was)"),
+                    @ApiResponse(responseCode = "403", description = "Link belongs to another user",
+                            content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class))),
                     @ApiResponse(responseCode = "404", description = "Unknown code",
                             content = @Content(mediaType = "application/problem+json", schema = @Schema(implementation = ProblemDetail.class)))})
-    public ResponseEntity<Void> delete(@PathVariable String code) {
-        service.deactivate(code);
+    public ResponseEntity<Void> delete(
+            @PathVariable String code,
+            @Parameter(hidden = true) @RequestHeader(value = USER_HEADER, required = false) String userId) {
+        service.deactivate(code, userId);
         return ResponseEntity.noContent().build();
     }
 }

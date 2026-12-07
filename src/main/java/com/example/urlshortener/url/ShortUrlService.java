@@ -36,11 +36,11 @@ public class ShortUrlService {
     }
 
     /**
-     * Creates a link. A custom alias is used as-is (409 if taken); otherwise a random code is
+     * Creates a link owned by {@code ownerId} (may be null). A custom alias is used as-is (409 if taken); otherwise a random code is
      * generated, retrying on the rare collision. The database unique constraint settles races
      * between concurrent requests for the same code.
      */
-    public UrlResponse create(CreateUrlRequest request) {
+    public UrlResponse create(CreateUrlRequest request, String ownerId) {
         String longUrl = validator.validateUrl(request.url());
         Instant now = Instant.now(clock);
         Instant expiresAt = request.expiresAt() == null ? null : request.expiresAt().toInstant();
@@ -52,7 +52,7 @@ public class ShortUrlService {
                 throw ApiException.aliasTaken(alias);
             }
             try {
-                return toResponse(repository.saveAndFlush(new ShortUrl(alias, longUrl, true, now, expiresAt)));
+                return toResponse(repository.saveAndFlush(new ShortUrl(alias, longUrl, true, now, expiresAt, ownerId)));
             } catch (DataIntegrityViolationException e) {
                 throw ApiException.aliasTaken(alias); // lost a race with another request
             }
@@ -65,7 +65,7 @@ public class ShortUrlService {
                 continue;
             }
             try {
-                return toResponse(repository.saveAndFlush(new ShortUrl(code, longUrl, false, now, expiresAt)));
+                return toResponse(repository.saveAndFlush(new ShortUrl(code, longUrl, false, now, expiresAt, ownerId)));
             } catch (DataIntegrityViolationException e) {
                 log.info("Generated code collision on insert, attempt {}", attempt);
             }
@@ -102,14 +102,22 @@ public class ShortUrlService {
     }
 
     @Transactional(readOnly = true)
-    public UrlResponse get(String code) {
-        return toResponse(findOrThrow(code));
+    public UrlResponse get(String code, String callerId) {
+        return toResponse(findManageable(code, callerId));
     }
 
-    /** Looks up a link whether or not it is active or expired (used by stats). */
+    /**
+     * Looks up a link (active, expired or deactivated) that {@code callerId} may manage.
+     *
+     * @throws ApiException 404 if unknown, 403 if it belongs to someone else
+     */
     @Transactional(readOnly = true)
-    public ShortUrl findOrThrow(String code) {
-        return repository.findByCode(code).orElseThrow(() -> ApiException.notFound(code));
+    public ShortUrl findManageable(String code, String callerId) {
+        ShortUrl url = repository.findByCode(code).orElseThrow(() -> ApiException.notFound(code));
+        if (!url.isManageableBy(callerId)) {
+            throw ApiException.notOwner(code);
+        }
+        return url;
     }
 
     /**
@@ -117,8 +125,8 @@ public class ShortUrlService {
      * handed out again. Deleting an already deactivated link is a no-op. Not transactional on
      * purpose: the cache is evicted only after the database change has committed.
      */
-    public void deactivate(String code) {
-        ShortUrl url = findOrThrow(code);
+    public void deactivate(String code, String callerId) {
+        ShortUrl url = findManageable(code, callerId);
         if (url.isActive()) {
             url.deactivate(Instant.now(clock));
             repository.save(url);   // commits here, so the eviction below cannot be undone by a stale re-cache

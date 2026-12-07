@@ -4,6 +4,8 @@ A URL shortener API built with Java 21, Spring Boot 4, PostgreSQL, and Redis.
 
 It shortens URLs, supports custom aliases and expiry dates, redirects quickly from a Redis cache, records clicks without slowing redirects, and serves per-link stats.
 
+> **Login and rate limiting live in the [API gateway](https://github.com/magnus-007/api-gateway).** In the full setup, clients only ever talk to the gateway. It checks their token, applies rate limits, and forwards requests here with the user's id in `X-User-Id`. To run everything together (gateway, this service, and their databases), use the gateway repo's `docker compose up`. This repo's compose file runs the shortener on its own, without auth.
+
 ## Quick start
 
 ```bash
@@ -43,9 +45,11 @@ curl -i -X DELETE localhost:8080/api/urls/my-link   # -> 204; the redirect now r
 |---|---|---|---|
 | `POST` | `/api/urls` | `201` + `Location` header | `400` invalid URL, alias or expiry; `409` alias taken |
 | `GET` | `/{code}` | `302` to the long URL | `404` unknown; `410` expired or deactivated |
-| `GET` | `/api/urls/{code}` | `200` link details | `404` |
-| `GET` | `/api/urls/{code}/stats?days=30` | `200` stats | `400` days outside 1-365; `404` |
-| `DELETE` | `/api/urls/{code}` | `204` (also when the link is already deactivated) | `404` |
+| `GET` | `/api/urls/{code}` | `200` link details | `403` not your link; `404` |
+| `GET` | `/api/urls/{code}/stats?days=30` | `200` stats | `400` days outside 1-365; `403`; `404` |
+| `DELETE` | `/api/urls/{code}` | `204` (also when the link is already deactivated) | `403`; `404` |
+
+**Ownership.** When a request carries `X-User-Id` (set by the gateway), the new link records that user as its owner. Only the owner can read its details, see its stats, or delete it; anyone else gets `403 NOT_OWNER`. Links created without the header have no owner and anyone can manage them. Redirects are always public. The header is trusted as-is, which is safe only because the service is reachable only through the gateway, which strips any `X-User-*` header a client sends.
 
 **Create request**
 
@@ -87,7 +91,7 @@ Every error, including Spring's own (unknown path, wrong method, bad JSON), uses
 }
 ```
 
-`errorCode` is stable and meant for clients to check: `VALIDATION_FAILED`, `MALFORMED_REQUEST`, `INVALID_URL`, `INVALID_ALIAS`, `ALIAS_TAKEN`, `LINK_NOT_FOUND`, `LINK_EXPIRED`, `LINK_DEACTIVATED`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `INTERNAL_ERROR`. `errors` appears only on validation failures.
+`errorCode` is stable and meant for clients to check: `VALIDATION_FAILED`, `MALFORMED_REQUEST`, `INVALID_URL`, `INVALID_ALIAS`, `ALIAS_TAKEN`, `LINK_NOT_FOUND`, `LINK_EXPIRED`, `LINK_DEACTIVATED`, `NOT_OWNER`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `INTERNAL_ERROR`. `errors` appears only on validation failures.
 
 ## Design
 
@@ -181,6 +185,7 @@ erDiagram
         timestamptz created_at
         timestamptz expires_at "nullable"
         timestamptz deleted_at "nullable"
+        varchar owner_id "X-User-Id of the creator, nullable"
     }
     clicks {
         bigint id PK
@@ -202,10 +207,10 @@ mvn test
 | Suite | What it covers | Needs Docker |
 |---|---|---|
 | `CodeGeneratorTest`, `UrlValidatorTest`, `DeviceTypeTest`, `ReferrersTest` | Code format and uniqueness; URL and alias rules; User-Agent and referrer parsing | No |
-| `ShortUrlServiceTest` | Collision retries, alias conflicts and races, cache hit and miss, expiry, deactivation | No |
+| `ShortUrlServiceTest` | Collision retries, alias conflicts and races, cache hit and miss, expiry, deactivation, ownership | No |
 | `ClickRecorderTest` | Batching, never blocking, dropping when full | No |
 | `WebLayerTest` | Status codes, `Location` header, and the shared error format for every error type | No |
-| `UrlShortenerIntegrationTest` | End to end against real Postgres and Redis (Testcontainers): shorten, redirect, caching, cache TTL capped at expiry, 409, 410 after expiry, delete with cache eviction, async stats, OpenAPI | **Yes** |
+| `UrlShortenerIntegrationTest` | End to end against real Postgres and Redis (Testcontainers): shorten, redirect, caching, cache TTL capped at expiry, 409, 410 after expiry, delete with cache eviction, async stats, ownership, OpenAPI | **Yes** |
 
 The integration test is marked `@Testcontainers(disabledWithoutDocker = true)`. Without Docker it is reported as skipped, not failed. On macOS, start Docker Desktop (or Colima) before running it.
 
@@ -237,7 +242,7 @@ src/main/java/com/example/urlshortener
 
 ## Out of scope
 
-Authentication and rate limiting belong in the gateway project. There is no frontend: use Swagger UI or Postman.
+Authentication and rate limiting are handled by the [API gateway](https://github.com/magnus-007/api-gateway). There is no frontend: use Swagger UI or Postman.
 
 Possible next steps:
 - Durable click pipeline (Redis Streams or Kafka).

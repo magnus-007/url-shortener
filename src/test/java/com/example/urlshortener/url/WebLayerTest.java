@@ -19,6 +19,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -51,7 +52,7 @@ class WebLayerTest {
 
     @Test
     void createReturns201WithLocation() throws Exception {
-        when(service.create(any())).thenReturn(new UrlResponse("abc12X7", "http://localhost:8080/abc12X7",
+        when(service.create(any(), any())).thenReturn(new UrlResponse("abc12X7", "http://localhost:8080/abc12X7",
                 "https://example.com", false, true, Instant.parse("2026-12-07T12:00:00Z"), null));
 
         mvc.perform(post("/api/urls").contentType(MediaType.APPLICATION_JSON).content("{\"url\":\"https://example.com\"}"))
@@ -92,7 +93,7 @@ class WebLayerTest {
 
     @Test
     void serviceErrorsUseTheSameFormat() throws Exception {
-        when(service.create(any())).thenThrow(ApiException.aliasTaken("my-link"));
+        when(service.create(any(), any())).thenThrow(ApiException.aliasTaken("my-link"));
 
         mvc.perform(post("/api/urls").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"url\":\"https://example.com\",\"customAlias\":\"my-link\"}"))
@@ -140,9 +141,32 @@ class WebLayerTest {
     }
 
     @Test
+    void userHeaderIsPassedToTheService() throws Exception {
+        when(service.create(any(), any())).thenReturn(new UrlResponse("abc12X7", "http://localhost:8080/abc12X7",
+                "https://example.com", false, true, Instant.parse("2026-12-07T12:00:00Z"), null));
+
+        mvc.perform(post("/api/urls").header("X-User-Id", "user-1")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"url\":\"https://example.com\"}"))
+                .andExpect(status().isCreated());
+        verify(service).create(any(), eq("user-1"));
+
+        mvc.perform(delete("/api/urls/abc").header("X-User-Id", "user-1")).andExpect(status().isNoContent());
+        verify(service).deactivate("abc", "user-1");
+    }
+
+    @Test
+    void notOwnerIs403() throws Exception {
+        doThrow(ApiException.notOwner("abc")).when(service).deactivate("abc", "user-2");
+
+        mvc.perform(delete("/api/urls/abc").header("X-User-Id", "user-2"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("NOT_OWNER"));
+    }
+
+    @Test
     void deleteReturns204AndUnknownIs404() throws Exception {
         mvc.perform(delete("/api/urls/abc")).andExpect(status().isNoContent());
-        doThrow(ApiException.notFound("zzz")).when(service).deactivate("zzz");
+        doThrow(ApiException.notFound("zzz")).when(service).deactivate(eq("zzz"), any());
         mvc.perform(delete("/api/urls/zzz")).andExpect(status().isNotFound());
     }
 }

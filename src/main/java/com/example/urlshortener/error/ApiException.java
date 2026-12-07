@@ -29,6 +29,10 @@ public class ApiException extends RuntimeException {
         return new ApiException(HttpStatus.GONE, ErrorCode.LINK_DEACTIVATED, "Link '" + code + "' has been deactivated");
     }
 
+    public static ApiException notOwner(String code) {
+        return new ApiException(HttpStatus.FORBIDDEN, ErrorCode.NOT_OWNER, "Link '" + code + "' belongs to another user");
+    }
+
     public static ApiException aliasTaken(String alias) {
         return new ApiException(HttpStatus.CONFLICT, ErrorCode.ALIAS_TAKEN, "Alias '" + alias + "' is already taken");
     }
